@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Dino Runner — versão com foto</title>
+  <meta name="description" content="Jogo estilo dinossauro do Chrome, usando uma foto como sprite. Pronto para GitHub Pages." />
+  <style>
+    :root{
+      --bg: #f6f7f8;
+      --ink: #111;
+      --muted:#6b7280;
+      --primary:#111;
+      --card:#fff;
+      --shadow:0 10px 30px rgba(0,0,0,.06);
+    }
+    *{box-sizing:border-box}
+    html,body{height:100%}
+    body{
+      margin:0;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji";
+      color:var(--ink);
+      background:linear-gradient(180deg, var(--bg), #eaecef 70%);
+      display:grid; place-items:center;
+    }
+    .wrap{ width:min(920px, 94vw); padding:16px; }
+    .card{ background:var(--card); border-radius:20px; box-shadow:var(--shadow); padding:16px 16px 28px; }
+    header{ display:flex; align-items:center; justify-content:space-between; gap:12px; padding:4px 2px 12px; }
+    h1{font-size:18px; margin:0; letter-spacing:.2px}
+    .controls{display:flex; gap:8px; align-items:center}
+    button{
+      font:inherit; border:0; cursor:pointer; padding:10px 14px; border-radius:12px; background:#111; color:#fff;
+      box-shadow:0 6px 16px rgba(0,0,0,.15); transition:transform .12s ease;
+    }
+    button:active{transform:translateY(1px)}
+    button.secondary{background:#e5e7eb; color:#111}
+    #game{ width:100%; height:auto; display:block; border-radius:14px; background:#fff; }
+    .hud{ display:flex; justify-content:space-between; align-items:center; margin-top:10px; color:var(--muted); font-weight:600; font-size:14px; }
+    .score span{display:inline-block; min-width:64px; text-align:right; color:#111}
+    .hi span{min-width:64px; display:inline-block; text-align:right}
+    .overlay{ position:relative; margin-top:10px; background:#111; color:#fff; border-radius:12px; padding:10px 12px;
+      font-weight:600; text-align:center; letter-spacing:.2px; user-select:none; }
+    .overlay[hidden]{display:none}
+    footer{margin-top:10px; color:var(--muted); font-size:12px; text-align:center}
+    kbd{background:#111; color:#fff; padding:2px 6px; border-radius:6px; font-weight:700; font-size:12px}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <header>
+        <h1>🦖 Dino Runner</h1>
+        <div class="controls">
+          <button id="pauseBtn" title="Pausar/retomar (P)">⏯ Pausar</button>
+          <button id="restartBtn" class="secondary" title="Reiniciar (R)">⟲ Reiniciar</button>
+        </div>
+      </header>
+
+      <canvas id="game" aria-label="Jogo estilo dinossauro" role="img"></canvas>
+
+      <div class="hud" aria-live="polite">
+        <div class="score">Score: <span id="score">00000</span></div>
+        <div class="hi">HI: <span id="hiscore">00000</span></div>
+      </div>
+
+      <div id="overlay" class="overlay">Pressione <kbd>ESPAÇO</kbd> ou toque para começar · P/pausar · R/reiniciar</div>
+
+      <footer>
+        Controles: <kbd>ESPAÇO</kbd>/<kbd>↑</kbd>/<kbd>W</kbd> ou toque = pular · <kbd>P</kbd> = pausar · <kbd>R</kbd> = reiniciar
+      </footer>
+    </div>
+  </div>
+
+<script>
+(function(){
+  const LOGICAL_W = 900;
+  const LOGICAL_H = 300;
+
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  let cssWidth = 0, cssHeight = 0, scale = 1, dpr = Math.max(1, window.devicePixelRatio || 1);
+
+  function resize(){
+    const rect = canvas.getBoundingClientRect();
+    cssWidth = Math.max(320, Math.min(rect.width || 900, 900));
+    cssHeight = cssWidth * (LOGICAL_H / LOGICAL_W);
+    dpr = Math.max(1, window.devicePixelRatio || 1);
+    canvas.width = Math.round(cssWidth * dpr);
+    canvas.height = Math.round(cssHeight * dpr);
+    canvas.style.width = cssWidth + 'px';
+    canvas.style.height = cssHeight + 'px';
+    scale = (canvas.width / LOGICAL_W);
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    drawStaticBackdrop();
+  }
+  window.addEventListener('resize', resize);
+
+  const STATE = { READY: 0, RUNNING: 1, PAUSED: 2, GAMEOVER: 3 };
+  let state = STATE.READY;
+
+  const GROUND_Y = 260;
+  const gravity = 0.75;
+  const JUMP_V = -14.5;
+  let baseSpeed = 7;
+  let maxSpeed = 15.5;
+
+  const player = {
+    x: 80, y: GROUND_Y-44, w: 44, h: 44,
+    vy: 0, onGround: true, legTime: 0,
+    jump(){ if(this.onGround){ this.vy = JUMP_V; this.onGround = false; playTick(); } }
+  };
+
+  // Sprite do jogador (foto) — arquivo externo na mesma pasta
+  const playerImg = new Image();
+  playerImg.src = 'player.png';
+  let playerReady = false;
+  playerImg.onload = () => { playerReady = true; };
+
+  const obstacles = [];
+  const clouds = [];
+
+  function spawnCloud(){
+    const y = 40 + Math.random()*60;
+    const speed = 0.6 + Math.random()*0.6;
+    clouds.push({ x: LOGICAL_W + 40, y, speed });
+  }
+
+  function spawnObstacle(){
+    const type = Math.random();
+    let segments = 1;
+    if(type > 0.66) segments = 3; else if(type > 0.35) segments = 2;
+
+    const w = 16 + Math.random()*10;
+    const h = 36 + Math.random()*34;
+    const gap = 8 + Math.random()*6;
+
+    let totalW = segments*w + (segments-1)*gap;
+    obstacles.push({ x: LOGICAL_W + 40, y: GROUND_Y - h, w: totalW, h, segments, segW: w, gap });
+  }
+
+  let score = 0; let hi = Number(localStorage.getItem('dino_hi') || 0);
+  const scoreEl = document.getElementById('score');
+  const hiEl = document.getElementById('hiscore');
+  const overlay = document.getElementById('overlay');
+  function fmt(n){ return String(Math.floor(n)).padStart(5,'0'); }
+  function updateScoreUI(){ scoreEl.textContent = fmt(score); hiEl.textContent = fmt(hi); }
+  updateScoreUI();
+
+  let audioCtx;
+  function playTick(){
+    try{
+      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.type = 'square'; o.frequency.value = 880;
+      g.gain.value = 0.02;
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start(); o.stop(audioCtx.currentTime + 0.05);
+    }catch(e){}
+  }
+
+  let last = 0; let obstacleTimer = 0; let cloudTimer = 0; let speed = baseSpeed;
+
+  function reset(){
+    obstacles.length = 0;
+    clouds.length = 0;
+    player.x = 80; player.y = GROUND_Y-44; player.vy = 0; player.onGround = true; player.legTime = 0;
+    score = 0; speed = baseSpeed; obstacleTimer = 0; cloudTimer = 0;
+    overlay.hidden = false;
+    overlay.textContent = 'Pressione ESPAÇO ou toque para começar · P/pausar · R/reiniciar';
+    drawFrame(0);
+  }
+
+  function start(){
+    if(state === STATE.READY || state === STATE.GAMEOVER){
+      state = STATE.RUNNING;
+      overlay.hidden = true;
+      last = performance.now();
+      requestAnimationFrame(tick);
+    }
+  }
+
+  function pauseToggle(){
+    if(state === STATE.RUNNING){ state = STATE.PAUSED; overlay.hidden = false; overlay.textContent = 'Pausado — pressione P para continuar'; }
+    else if(state === STATE.PAUSED){ state = STATE.RUNNING; overlay.hidden = true; last = performance.now(); requestAnimationFrame(tick); }
+  }
+
+  function gameOver(){
+    state = STATE.GAMEOVER;
+    overlay.hidden = false;
+    overlay.textContent = 'Game Over — pressione R ou toque para reiniciar';
+    hi = Math.max(hi, Math.floor(score));
+    localStorage.setItem('dino_hi', hi);
+    updateScoreUI();
+  }
+
+  function tick(ts){
+    if(state !== STATE.RUNNING) return;
+    const dt = Math.min(50, ts - last);
+    last = ts;
+
+    update(dt/16.6667);
+    drawFrame(dt);
+
+    requestAnimationFrame(tick);
+  }
+
+  function update(dt){
+    speed = Math.min(maxSpeed, baseSpeed + (score/600));
+
+    cloudTimer += dt;
+    if(cloudTimer > 90){ cloudTimer = 0; if(Math.random() < 0.8) spawnCloud(); }
+
+    obstacleTimer += dt;
+    const spawnGap = 70 + Math.random()*40;
+    if(obstacleTimer > spawnGap){ obstacleTimer = 0; spawnObstacle(); }
+
+    player.vy += gravity * dt;
+    player.y += player.vy * dt;
+    if(player.y >= GROUND_Y - player.h){
+      player.y = GROUND_Y - player.h; player.vy = 0; player.onGround = true;
+    }
+    player.legTime += dt * (player.onGround ? speed : 0.5);
+
+    for(let i=clouds.length-1;i>=0;i--){
+      const c = clouds[i]; c.x -= (speed*0.35) * dt; if(c.x < -120) clouds.splice(i,1);
+    }
+    for(let i=obstacles.length-1;i>=0;i--){
+      const o = obstacles[i]; o.x -= speed * dt; if(o.x + o.w < -20) obstacles.splice(i,1);
+    }
+
+    const px = player.x, py = player.y, pw = player.w, ph = player.h;
+    for(const o of obstacles){
+      const padding = 6;
+      if(px + pw - padding > o.x && px + padding < o.x + o.w && py + ph - padding > o.y && py + padding < o.y + o.h){
+        return gameOver();
+      }
+    }
+
+    score += 0.25 * speed * dt;
+    updateScoreUI();
+  }
+
+  function drawStaticBackdrop(){
+    ctx.save();
+    ctx.clearRect(0,0,LOGICAL_W,LOGICAL_H);
+    const g = ctx.createLinearGradient(0,0,0,LOGICAL_H);
+    g.addColorStop(0,'#ffffff');
+    g.addColorStop(1,'#eef1f4');
+    ctx.fillStyle = g; ctx.fillRect(0,0,LOGICAL_W,LOGICAL_H);
+    ctx.strokeStyle = '#c9ced6'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(0,GROUND_Y+0.5); ctx.lineTo(LOGICAL_W,GROUND_Y+0.5); ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawPlayer(){
+    if(playerReady){
+      ctx.save();
+      ctx.beginPath();
+      roundRect(ctx, player.x, player.y, player.w, player.h, 6, false, false);
+      ctx.clip();
+      drawCover(playerImg, player.x, player.y, player.w, player.h);
+      ctx.restore();
+      ctx.strokeStyle = '#111'; ctx.lineWidth = 1;
+      roundRect(ctx, player.x, player.y, player.w, player.h, 6, false, true);
+    } else {
+      ctx.fillStyle = '#111';
+      roundRect(ctx, player.x, player.y, player.w, player.h, 6, true, false);
+    }
+  }
+
+  function drawObstacles(){
+    ctx.fillStyle = '#1f2937';
+    for(const o of obstacles){
+      let sx = o.x;
+      for(let i=0;i<o.segments;i++){
+        const segH = o.h - (i%2?6:0);
+        roundRect(ctx, sx, GROUND_Y - segH, o.segW, segH, 3, true, false);
+        ctx.fillRect(sx + 2, GROUND_Y - segH + 12, 3, 12);
+        ctx.fillRect(sx + o.segW - 5, GROUND_Y - segH + 22, 3, 12);
+        sx += o.segW + (i<o.segments-1?o.gap:0);
+      }
+    }
+  }
+
+  function drawClouds(){
+    ctx.fillStyle = '#cfd6df';
+    for(const c of clouds){ cloud(ctx, c.x, c.y, 28); }
+  }
+
+  function drawFrame(){ drawStaticBackdrop(); drawClouds(); drawObstacles(); drawPlayer(); }
+
+  function roundRect(ctx, x, y, w, h, r, fill, stroke){
+    if (w < 2*r) r = w/2; if (h < 2*r) r = h/2;
+    ctx.beginPath();
+    ctx.moveTo(x+r, y);
+    ctx.arcTo(x+w, y,   x+w, y+h, r);
+    ctx.arcTo(x+w, y+h, x,   y+h, r);
+    ctx.arcTo(x,   y+h, x,   y,   r);
+    ctx.arcTo(x,   y,   x+w, y,   r);
+    ctx.closePath();
+    if(fill) ctx.fill(); if(stroke) ctx.stroke();
+  }
+  function cloud(ctx, x, y, r){
+    ctx.beginPath();
+    ctx.arc(x, y, r, Math.PI*0.5, Math.PI*1.5);
+    ctx.arc(x+r, y-r, r, Math.PI, 0);
+    ctx.arc(x+r*2, y, r, Math.PI*1.5, Math.PI*0.5);
+    ctx.closePath(); ctx.fill();
+  }
+
+  // Desenha imagem ajustando como 'cover' no retângulo
+  function drawCover(img, dx, dy, dw, dh){
+    const iw = img.naturalWidth || img.width;
+    const ih = img.naturalHeight || img.height;
+    const ir = iw / ih, dr = dw / dh;
+    let sx, sy, sw, sh;
+    if (ir > dr) { sh = ih; sw = ih * dr; sx = (iw - sw)/2; sy = 0; }
+    else { sw = iw; sh = iw / dr; sx = 0; sy = (ih - sh)/2; }
+    ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
+  }
+
+  function onKey(e){
+    const k = e.key.toLowerCase();
+    if([' ', 'arrowup', 'w'].includes(k)){
+      e.preventDefault();
+      if(state === STATE.READY) start();
+      if(state === STATE.RUNNING) player.jump();
+    }else if(k === 'p'){ pauseToggle(); }
+    else if(k === 'r'){ state = STATE.READY; reset(); }
+  }
+  window.addEventListener('keydown', onKey);
+
+  function onPointer(){
+    if(state === STATE.READY){ start(); return; }
+    if(state === STATE.RUNNING){ player.jump(); return; }
+    if(state === STATE.GAMEOVER){ state = STATE.READY; reset(); return; }
+  }
+  canvas.addEventListener('pointerdown', onPointer);
+
+  document.getElementById('pauseBtn').addEventListener('click', ()=>{
+    if(state === STATE.READY){ start(); }
+    else pauseToggle();
+  });
+  document.getElementById('restartBtn').addEventListener('click', ()=>{ state = STATE.READY; reset(); });
+
+  resize();
+  reset();
+})();
+</script>
+</body>
+</html>
